@@ -1,0 +1,19 @@
+{
+  "name": "@parikshahub/scanning-hub-simulator",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Simulated scanning hub that enqueues batches (or calls evaluation synchronously)",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@parikshahub/event-contracts": "0.2.0",
+    "@parikshahub/simulator-kit": "0.2.0",
+    "bullmq": "^5.34.0",
+    "express": "^4.21.2",
+    "zod": "^3.24.1"
+  }
+}

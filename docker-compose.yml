@@ -1,0 +1,567 @@
+name: parikshahub
+
+# Full local topology. Stateful dependencies get named volumes and memory limits
+# sized for an 8 GB developer machine. Every Node process uses the same runtime
+# image; Docker layer caching makes the repeated builds cheap.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-build: &app-build
+  context: .
+  dockerfile: infra/docker/app.Dockerfile
+
+x-app-env: &app-env
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-32chars}
+  INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-only-internal-token}
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:-pariksha}:${RABBITMQ_PASSWORD:-pariksha_dev_password}@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
+  MINIO_ENDPOINT: minio
+  MINIO_PORT: "9000"
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-pariksha}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-pariksha_dev_password}
+  MINIO_BUCKET: ${MINIO_BUCKET:-parikshahub-documents}
+  # Presigned URLs are opened by the browser on the host, not inside compose.
+  MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost}
+  MINIO_PUBLIC_PORT: ${MINIO_PORT:-9000}
+
+x-service-healthcheck: &service-healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 40s
+
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    container_name: parikshahub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pariksha}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pariksha_dev_password}
+      POSTGRES_DB: postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pariksha} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    mem_limit: 768m
+    logging: *default-logging
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: parikshahub-redis
+    restart: unless-stopped
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--maxmemory",
+        "256mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    mem_limit: 320m
+    logging: *default-logging
+
+  rabbitmq:
+    image: rabbitmq:3.13.7-management-alpine
+    container_name: parikshahub-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-pariksha}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-pariksha_dev_password}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    mem_limit: 768m
+    logging: *default-logging
+
+  minio:
+    image: minio/minio:latest
+    container_name: parikshahub-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pariksha}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pariksha_dev_password}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      # This is the healthcheck used by the official MinIO compose example; the
+      # image ships `mc` with a `local` alias for its own server.
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    mem_limit: 384m
+    logging: *default-logging
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: parikshahub-minio-init
+    depends_on:
+      minio:
+        # The image's own healthcheck uses `mc ready local`. The init script
+        # still retries so a slow first boot cannot race the bucket creation.
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-pariksha}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-pariksha_dev_password}
+      MINIO_BUCKET: ${MINIO_BUCKET:-parikshahub-documents}
+    entrypoint: >
+      /bin/sh -c '
+      set -e;
+      i=0;
+      until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 && mc mb --ignore-existing "local/$$MINIO_BUCKET" >/dev/null 2>&1; do
+        i=$$((i+1));
+        if [ "$$i" -ge 60 ]; then echo "MinIO did not become ready" >&2; exit 1; fi;
+        sleep 2;
+      done;
+      mc anonymous set none "local/$$MINIO_BUCKET";
+      echo "MinIO bucket $$MINIO_BUCKET ready";
+      '
+    restart: "no"
+    logging: *default-logging
+
+  # Applies migrations to all four databases and seeds demo data. Idempotent:
+  # safe to re-run after a restart with an existing volume.
+  db-init:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-db-init
+    command:
+      [
+        "sh",
+        "-c",
+        "i=0; until npm run db:migrate --workspaces --if-present; do i=$$((i+1)); if [ \"$$i\" -ge 40 ]; then echo 'migrations failed' >&2; exit 1; fi; echo \"waiting for databases ($$i)\"; sleep 3; done; npm run seed",
+      ]
+    environment:
+      <<: *app-env
+      APPLICATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_application?schema=public
+      EXAMINATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_examination?schema=public
+      EVALUATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_evaluation?schema=public
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_notification?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    mem_limit: 512m
+    logging: *default-logging
+
+  application-service:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-application
+    restart: unless-stopped
+    command: ["npx", "tsx", "services/application-service/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4001"
+      SERVICE_NAME: application-service
+      APPLICATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_application?schema=public
+      GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-dev-only-gateway-webhook-secret-32}
+      PAYMENT_GATEWAY_URL: http://payment-gateway-simulator:4010
+      # Simulators and browsers reach the callback through the compose host or
+      # the nginx proxy; the internal name works for service-to-service calls.
+      SELF_BASE_URL: http://application-service:4001
+      PUBLIC_WEB_URL: http://localhost:${WEB_PORT:-8080}
+    ports:
+      - "${APPLICATION_PORT:-4001}:4001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      payment-gateway-simulator:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4001/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      <<: *service-healthcheck
+    mem_limit: 512m
+    logging: *default-logging
+
+  examination-service:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-examination
+    restart: unless-stopped
+    command: ["npx", "tsx", "services/examination-service/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4002"
+      SERVICE_NAME: examination-service
+      EXAMINATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_examination?schema=public
+      QR_SIGNING_SECRET: ${QR_SIGNING_SECRET:-dev-only-qr-signing-secret-32chars}
+      PUBLIC_API_URL: http://examination-service:4002
+    ports:
+      - "${EXAMINATION_PORT:-4002}:4002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4002/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      <<: *service-healthcheck
+    mem_limit: 512m
+    logging: *default-logging
+
+  evaluation-service:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-evaluation
+    restart: unless-stopped
+    command: ["npx", "tsx", "services/evaluation-service/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4003"
+      SERVICE_NAME: evaluation-service
+      EVALUATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_evaluation?schema=public
+      RESULT_CACHE_TTL_SECONDS: "60"
+    ports:
+      - "${EVALUATION_PORT:-4003}:4003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4003/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      <<: *service-healthcheck
+    mem_limit: 512m
+    logging: *default-logging
+
+  notification-service:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-notification
+    restart: unless-stopped
+    command: ["npx", "tsx", "services/notification-service/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4004"
+      SERVICE_NAME: notification-service
+      NOTIFICATION_DATABASE_URL: postgresql://${POSTGRES_USER:-pariksha}:${POSTGRES_PASSWORD:-pariksha_dev_password}@postgres:5432/pariksha_notification?schema=public
+      EVALUATION_SERVICE_URL: http://evaluation-service:4003
+      SMS_SIMULATOR_URL: http://sms-simulator:4011
+      WHATSAPP_SIMULATOR_URL: http://whatsapp-simulator:4012
+      DEPARTMENT_ENDPOINT_URL: http://department-endpoint-simulator:4013
+      DEPARTMENT_WEBHOOK_SECRET: ${DEPARTMENT_WEBHOOK_SECRET:-dev-only-department-secret-32}
+    ports:
+      - "${NOTIFICATION_PORT:-4004}:4004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      sms-simulator:
+        condition: service_started
+      whatsapp-simulator:
+        condition: service_started
+      department-endpoint-simulator:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4004/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      <<: *service-healthcheck
+    mem_limit: 512m
+    logging: *default-logging
+
+  # ---------------------------- workers -------------------------------------
+
+  payment-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-payment-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/payment-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: payment-worker
+      APPLICATION_SERVICE_URL: http://application-service:4001
+    depends_on:
+      redis:
+        condition: service_healthy
+      application-service:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+
+  allocation-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-allocation-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/allocation-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: allocation-worker
+      EXAMINATION_SERVICE_URL: http://examination-service:4002
+    depends_on:
+      redis:
+        condition: service_healthy
+      examination-service:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+
+  admit-card-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-admit-card-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/admit-card-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: admit-card-worker
+      EXAMINATION_SERVICE_URL: http://examination-service:4002
+    depends_on:
+      redis:
+        condition: service_healthy
+      examination-service:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+
+  scanning-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-scanning-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/scanning-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: scanning-worker
+      EVALUATION_SERVICE_URL: http://evaluation-service:4003
+    depends_on:
+      redis:
+        condition: service_healthy
+      evaluation-service:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+
+  scoring-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-scoring-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/scoring-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: scoring-worker
+      EVALUATION_SERVICE_URL: http://evaluation-service:4003
+    depends_on:
+      redis:
+        condition: service_healthy
+      evaluation-service:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *default-logging
+
+  notification-worker:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-notification-worker
+    restart: unless-stopped
+    command: ["npx", "tsx", "workers/notification-worker/src/index.ts"]
+    environment:
+      <<: *app-env
+      SERVICE_NAME: notification-worker
+      NOTIFICATION_SERVICE_URL: http://notification-service:4004
+    depends_on:
+      redis:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    mem_limit: 320m
+    logging: *default-logging
+
+  # --------------------------- simulators -----------------------------------
+
+  payment-gateway-simulator:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-payment-gateway
+    restart: unless-stopped
+    command: ["npx", "tsx", "simulators/payment-gateway/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4010"
+      GATEWAY_WEBHOOK_SECRET: ${GATEWAY_WEBHOOK_SECRET:-dev-only-gateway-webhook-secret-32}
+    ports:
+      - "${PAYMENT_GATEWAY_PORT:-4010}:4010"
+    mem_limit: 128m
+    logging: *default-logging
+
+  sms-simulator:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-sms-simulator
+    restart: unless-stopped
+    command: ["npx", "tsx", "simulators/sms-gateway/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4011"
+    ports:
+      - "${SMS_SIMULATOR_PORT:-4011}:4011"
+    mem_limit: 128m
+    logging: *default-logging
+
+  whatsapp-simulator:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-whatsapp-simulator
+    restart: unless-stopped
+    command: ["npx", "tsx", "simulators/whatsapp-gateway/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4012"
+    ports:
+      - "${WHATSAPP_SIMULATOR_PORT:-4012}:4012"
+    mem_limit: 128m
+    logging: *default-logging
+
+  department-endpoint-simulator:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-department-endpoint
+    restart: unless-stopped
+    command: ["npx", "tsx", "simulators/department-endpoint/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4013"
+      DEPARTMENT_WEBHOOK_SECRET: ${DEPARTMENT_WEBHOOK_SECRET:-dev-only-department-secret-32}
+    ports:
+      - "${DEPARTMENT_ENDPOINT_PORT:-4013}:4013"
+    mem_limit: 128m
+    logging: *default-logging
+
+  scanning-hub-simulator:
+    build: *app-build
+    image: parikshahub-runtime:local
+    container_name: parikshahub-scanning-hub
+    restart: unless-stopped
+    command: ["npx", "tsx", "simulators/scanning-hub/src/index.ts"]
+    environment:
+      <<: *app-env
+      PORT: "4014"
+      EVALUATION_SERVICE_URL: http://evaluation-service:4003
+    ports:
+      - "${SCANNING_HUB_PORT:-4014}:4014"
+    depends_on:
+      redis:
+        condition: service_healthy
+      evaluation-service:
+        condition: service_healthy
+    mem_limit: 192m
+    logging: *default-logging
+
+  # ------------------------------- web --------------------------------------
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: parikshahub-web:local
+    container_name: parikshahub-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      application-service:
+        condition: service_healthy
+      examination-service:
+        condition: service_healthy
+      evaluation-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    mem_limit: 128m
+    logging: *default-logging
+
+volumes:
+  postgres-data:
+  redis-data:
+  rabbitmq-data:
+  minio-data:

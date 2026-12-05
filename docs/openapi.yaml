@@ -1,0 +1,1979 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub API
+  version: 1.0.0
+  description: |
+    HTTP surface for the four ParikshaHub services. The web app reaches them
+    through nginx at `/api/app`, `/api/exam`, `/api/eval` and `/api/notify`.
+    Direct ports are 4001–4004.
+
+    Authentication is a bearer JWT. Worker and service-to-service calls use the
+    `x-internal-token` header and are not exposed to browsers.
+
+    Errors use a uniform envelope: `{ "error": { "code": "...", "message": "..." } }`.
+servers:
+  - url: http://localhost:4001
+    description: application-service
+  - url: http://localhost:4002
+    description: examination-service
+  - url: http://localhost:4003
+    description: evaluation-service
+  - url: http://localhost:4004
+    description: notification-service
+
+tags:
+  - name: auth
+  - name: applications
+  - name: recruitments
+  - name: payments
+  - name: objections
+  - name: examination
+  - name: admit-cards
+  - name: evaluation
+  - name: results
+  - name: notifications
+  - name: internal
+  - name: admin
+
+paths:
+  /health/live:
+    get:
+      tags: [admin]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200': { description: Process is alive }
+  /health/ready:
+    get:
+      tags: [admin]
+      summary: Readiness probe
+      security: []
+      responses:
+        '200': { description: Dependencies are reachable }
+        '503': { description: A dependency is unavailable }
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Register a candidate
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, mobile, password, fullName, dob, gender, category]
+              properties:
+                email: { type: string, format: email }
+                mobile: { type: string, minLength: 10, maxLength: 15 }
+                password: { type: string, minLength: 8 }
+                fullName: { type: string }
+                dob: { type: string, format: date }
+                gender: { type: string, enum: [MALE, FEMALE, OTHER] }
+                category: { type: string, enum: [GENERAL, OBC, SC, ST, EWS] }
+                isPwd: { type: boolean, default: false }
+                scribeRequired: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Log in with email or staff username
+      description: |
+        Candidates use their email address. Staff may use either their email or
+        username. The seeded demo administrator shortcut is `admin` / `admin`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  description: Email address or staff username
+                  example: admin
+                password: { type: string }
+      responses:
+        '200':
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [auth]
+      summary: Current user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current user and linked application
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object }
+                  application: { type: object, nullable: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /recruitments:
+    get:
+      tags: [recruitments]
+      summary: List published recruitment notifications
+      security: []
+      parameters:
+        - in: query
+          name: search
+          description: Match title, department or notification number
+          schema: { type: string, maxLength: 120 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: Published notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/RecruitmentNotification' }
+                  total: { type: integer }
+                  search: { type: string, nullable: true }
+
+  /recruitments/{recruitmentId}:
+    get:
+      tags: [recruitments]
+      summary: Get a published recruitment notification
+      security: []
+      parameters:
+        - in: path
+          name: recruitmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Published notification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recruitment: { $ref: '#/components/schemas/RecruitmentNotification' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /applications:
+    get:
+      tags: [applications]
+      summary: List the signed-in candidate's applications
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Applications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Application' }
+                  count: { type: integer }
+    post:
+      tags: [applications]
+      summary: Create or resume a recruitment application
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [postId, districtPreferences]
+              properties:
+                postId: { type: string, example: PSB-CLERK-2026 }
+                districtPreferences:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Application created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application: { $ref: '#/components/schemas/Application' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /applications/context/{recruitmentId}:
+    get:
+      tags: [applications]
+      summary: Candidate profile, fee quote and existing application for a recruitment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: recruitmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Application context
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationContext' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /applications/{applicationId}:
+    get:
+      tags: [applications]
+      summary: Read an application (owner or staff)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: Application
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application: { $ref: '#/components/schemas/Application' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [applications]
+      summary: Update a draft recruitment application
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ApplicationInput' }
+      responses:
+        '200':
+          description: Updated application and fee quote
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  application: { $ref: '#/components/schemas/Application' }
+                  fee: { $ref: '#/components/schemas/FeeQuote' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /applications/{applicationId}/submit:
+    post:
+      tags: [applications]
+      summary: Submit a draft application
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200': { description: Submitted; an `application.submitted` event is queued }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /applications/{applicationId}/photo:
+    put:
+      tags: [applications]
+      summary: Attach an uploaded photo and request a card reissue
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoKey]
+              properties:
+                photoKey: { type: string }
+      responses:
+        '200':
+          description: Photo stored and reissue requested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applicationId: { type: string, format: uuid }
+                  photoKey: { type: string }
+                  reissueRequested: { type: boolean }
+  /uploads/presign:
+    post:
+      tags: [applications]
+      summary: Presign a photo upload URL
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentType]
+              properties:
+                contentType: { type: string, enum: [image/jpeg, image/png, image/webp] }
+      responses:
+        '200':
+          description: Upload target
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  uploadUrl: { type: string, format: uri }
+                  expiresInSeconds: { type: integer }
+  /uploads/presign-download:
+    post:
+      tags: [applications]
+      summary: Presign a candidate-owned photo download URL
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string }
+      responses:
+        '200':
+          description: Download target
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  url: { type: string, format: uri }
+                  expiresInSeconds: { type: integer }
+
+  /applications/{applicationId}/payments:
+    post:
+      tags: [payments]
+      summary: Initiate the exam fee payment
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [idempotencyKey]
+              properties:
+                idempotencyKey: { type: string, minLength: 8, maxLength: 120 }
+      responses:
+        '201':
+          description: Payment initiated or reused
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payment: { $ref: '#/components/schemas/Payment' }
+                  note: { type: string }
+        '200': { description: Already paid or waived }
+    get:
+      tags: [payments]
+      summary: List payments for an application
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: Payments
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  payments:
+                    type: array
+                    items: { $ref: '#/components/schemas/Payment' }
+  /applications/{applicationId}/payments/mock:
+    post:
+      tags: [payments]
+      summary: Simulate a successful exam-fee payment
+      description: |
+        Demo payment path used by the candidate application form. No gateway is
+        called and no money is debited. The application row is locked, so two
+        concurrent requests cannot create two successful exam-fee payments.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amountPaise, mobile, method, idempotencyKey]
+              properties:
+                amountPaise: { type: integer, minimum: 0 }
+                mobile: { type: string, pattern: '^[0-9]{10,15}$' }
+                method: { type: string, enum: [UPI, PHONEPE, GOOGLE_PAY] }
+                idempotencyKey: { type: string, minLength: 8, maxLength: 120 }
+      responses:
+        '200':
+          description: Existing payment reused or fee waived
+          content:
+            application/json:
+              schema: { type: object }
+        '201':
+          description: Simulated payment recorded
+          content:
+            application/json:
+              schema: { type: object }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /payments/callback:
+    post:
+      tags: [payments]
+      summary: Signed gateway callback
+      description: |
+        The signature is HMAC-SHA256 over
+        `gatewayReference:status:amountPaise` using `GATEWAY_WEBHOOK_SECRET`.
+        Duplicate callbacks are accepted and report `duplicate: true`.
+      security: []
+      parameters:
+        - name: x-gateway-signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, amountPaise]
+              properties:
+                paymentId: { type: string, format: uuid }
+                gatewayReference: { type: string }
+                status: { type: string, enum: [SUCCESS, FAILED] }
+                amountPaise: { type: integer, minimum: 1 }
+                reason: { type: string }
+      responses:
+        '200':
+          description: Applied or already applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  applied: { type: boolean }
+                  duplicate: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /applications/{applicationId}/objections:
+    post:
+      tags: [objections]
+      summary: File an objection for one question
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [questionId, shiftId, reason]
+              properties:
+                questionId: { type: string }
+                shiftId: { type: string }
+                reason: { type: string, minLength: 10, maxLength: 2000 }
+      responses:
+        '201':
+          description: Objection filed with a ₹100 fee intent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  objection: { $ref: '#/components/schemas/Objection' }
+                  duplicate: { type: boolean }
+        '200': { description: Duplicate objection returned }
+    get:
+      tags: [objections]
+      summary: List objections for an application
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: Objections
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  objections:
+                    type: array
+                    items: { $ref: '#/components/schemas/Objection' }
+  /objections/{objectionId}/decision:
+    post:
+      tags: [objections]
+      summary: Decide an objection (admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: objectionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, reason]
+              properties:
+                decision: { type: string, enum: [UPHELD, REJECTED] }
+                reason: { type: string, minLength: 3, maxLength: 2000 }
+      responses:
+        '200':
+          description: Decision applied; an upheld objection refunds exactly once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  objection: { $ref: '#/components/schemas/Objection' }
+                  refund: { type: object, nullable: true }
+                  applied: { type: boolean }
+
+  /districts:
+    get:
+      tags: [examination]
+      summary: List districts
+      security: []
+      responses:
+        '200':
+          description: Districts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  districts:
+                    type: array
+                    items: { $ref: '#/components/schemas/District' }
+  /shifts:
+    get:
+      tags: [examination]
+      summary: List shifts
+      security: []
+      responses:
+        '200':
+          description: Shifts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  shifts:
+                    type: array
+                    items: { $ref: '#/components/schemas/Shift' }
+
+  /centres/available:
+    get:
+      tags: [examination]
+      summary: List active centres and shifts in selected districts
+      security: []
+      parameters:
+        - in: query
+          name: districtIds
+          description: Comma-separated district ids, at most three
+          schema: { type: string }
+      responses:
+        '200':
+          description: Centres with shift capacity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  centres:
+                    type: array
+                    items: { type: object }
+
+  /applications/{applicationId}/exam-state:
+    get:
+      tags: [examination]
+      summary: Candidate examination snapshot, allocation and admit-card state
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200': { description: Examination state }
+        '409': { description: Snapshot is still being prepared }
+
+  /applications/{applicationId}/selection:
+    get:
+      tags: [examination]
+      summary: Available centres and shifts for the candidate
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200': { description: Selection options with capacity and priority flags }
+        '409': { description: Snapshot is still being prepared }
+    post:
+      tags: [examination]
+      summary: Reserve a centre and shift
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [centreId, shiftId]
+              properties:
+                centreId: { type: string, format: uuid }
+                shiftId: { type: string, format: uuid }
+      responses:
+        '200': { description: Existing reservation returned }
+        '201': { description: Seat reserved and card generation queued }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/districts:
+    post:
+      tags: [examination, admin]
+      summary: Create a district
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string }
+      responses:
+        '201': { description: Created }
+  /admin/shifts:
+    post:
+      tags: [examination, admin]
+      summary: Create a shift
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, examDay, number, startsAt, endsAt]
+              properties:
+                code: { type: string }
+                examDay: { type: integer }
+                number: { type: integer }
+                startsAt: { type: string, format: date-time }
+                endsAt: { type: string, format: date-time }
+      responses:
+        '201': { description: Created }
+  /admin/centres:
+    post:
+      tags: [examination, admin]
+      summary: Create a centre with per-shift capacity
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [districtId, code, name, capacity, groundFloorSeats, scribeSeats]
+              properties:
+                districtId: { type: string, format: uuid }
+                code: { type: string }
+                name: { type: string }
+                capacity: { type: integer, minimum: 1 }
+                groundFloorSeats: { type: integer, minimum: 0 }
+                scribeSeats: { type: integer, minimum: 0 }
+      responses:
+        '201': { description: Created }
+    get:
+      tags: [examination, admin]
+      summary: List centres
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Centres }
+  /admin/allocation/run:
+    post:
+      tags: [examination, admin]
+      summary: Run deterministic allocation
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runId: { type: string, format: uuid }
+  /admin/allocation/runs/{runId}:
+    get:
+      tags: [examination, admin]
+      summary: Allocation run status
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Run
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      status: { type: string, enum: [QUEUED, RUNNING, COMPLETED, FAILED] }
+                      planHash: { type: string, nullable: true }
+                      assignments: { type: integer }
+                      unallocated: { type: integer }
+                      error: { type: string, nullable: true }
+  /admin/allocation/runs:
+    get:
+      tags: [examination, admin]
+      summary: List allocation runs
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Runs }
+  /admin/allocation/assignments:
+    get:
+      tags: [examination, admin]
+      summary: List active assignments
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Assignments }
+  /admin/centres/{centreId}/cancel:
+    post:
+      tags: [examination, admin]
+      summary: Close a centre and reallocate its candidates
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: centreId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: Reallocation result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  centreId: { type: string }
+                  planHash: { type: string }
+                  moved: { type: integer }
+                  unallocated: { type: integer }
+  /admin/admit-cards/run:
+    post:
+      tags: [admit-cards, admin]
+      summary: Queue bulk admit-card generation
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runId: { type: string }
+                  cardRunId: { type: string }
+                  queued: { type: boolean }
+  /admin/admit-cards/runs:
+    get:
+      tags: [admit-cards, admin]
+      summary: List admit-card runs
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Runs with cursor and counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        status: { type: string, enum: [QUEUED, RUNNING, COMPLETED, FAILED] }
+                        cursorApplicationId: { type: string, nullable: true }
+                        total: { type: integer }
+                        generated: { type: integer }
+  /admin/admit-cards/{applicationId}/regenerate:
+    post:
+      tags: [admit-cards, admin]
+      summary: Regenerate one card
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '202': { description: Regeneration queued }
+  /admin/admit-cards:
+    get:
+      tags: [admit-cards, admin]
+      summary: List cards, optionally by application
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: applicationId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Cards }
+
+  /admit-cards/{applicationId}/status:
+    get:
+      tags: [admit-cards]
+      summary: Admit-card status for a candidate
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdmitCardStatus' }
+  /admit-cards/{applicationId}/download-url:
+    get:
+      tags: [admit-cards]
+      summary: Presigned download URL
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  url: { type: string, format: uri }
+        '503': { description: Storage unavailable, retry }
+  /admit-cards/{applicationId}/download:
+    get:
+      tags: [admit-cards]
+      summary: Download the card (redirects to object storage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '302': { description: Redirect to a presigned URL }
+        '202':
+          description: Not ready yet
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdmitCardStatus' }
+        '503': { description: Storage unavailable, retry }
+  /admit-cards/verify/{token}:
+    get:
+      tags: [admit-cards]
+      summary: Verify a QR token against live card state
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Verification result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  reason: { type: string, nullable: true }
+                  card: { type: object, nullable: true }
+                  centre: { type: object, nullable: true }
+                  shift: { type: object, nullable: true }
+
+  /admin/answer-keys:
+    post:
+      tags: [evaluation, admin]
+      summary: Create a new answer-key version
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shiftId, questions]
+              properties:
+                shiftId: { type: string }
+                reason: { type: string }
+                autoRepublish: { type: boolean, default: false }
+                questions:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [questionNumber, correctOptions]
+                    properties:
+                      questionNumber: { type: integer, minimum: 1 }
+                      correctOptions:
+                        type: array
+                        minItems: 1
+                        items: { type: string }
+                      dropped: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Key version created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: object }
+    get:
+      tags: [evaluation, admin]
+      summary: List answer-key versions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: shiftId
+          in: query
+          schema: { type: string }
+      responses:
+        '200': { description: Keys }
+  /admin/answer-keys/{keyId}:
+    get:
+      tags: [evaluation, admin]
+      summary: Read one key version
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Key }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/scan-batches:
+    post:
+      tags: [evaluation, admin]
+      summary: Ingest a scan batch (admin path)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScanBatchInput' }
+      responses:
+        '201':
+          description: Batch result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanBatchResult' }
+    get:
+      tags: [evaluation, admin]
+      summary: List scan batches
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Batches }
+  /admin/scan-batches/{batchId}:
+    get:
+      tags: [evaluation, admin]
+      summary: Read one scan batch
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Batch }
+  /internal/scan-batches:
+    post:
+      tags: [internal]
+      summary: Ingest a scan batch from a scanning hub
+      security: [{ internalToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScanBatchInput' }
+      responses:
+        '201':
+          description: Batch result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScanBatchResult' }
+
+  /admin/attendance:
+    post:
+      tags: [evaluation, admin]
+      summary: Record attendance (late and out of order allowed)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shiftId, records]
+              properties:
+                shiftId: { type: string }
+                source: { type: string, default: manual }
+                records:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [applicationId, status]
+                    properties:
+                      applicationId: { type: string, format: uuid }
+                      status: { type: string, enum: [PRESENT, ABSENT] }
+                      recordedAt: { type: string, format: date-time }
+      responses:
+        '200': { description: Attendance stored }
+    get:
+      tags: [evaluation, admin]
+      summary: List attendance
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Attendance rows }
+
+  /admin/normalisation/run:
+    post:
+      tags: [evaluation, admin]
+      summary: Run normalisation
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shiftId: { type: string }
+      responses:
+        '201':
+          description: Run completed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NormalisationRun' }
+  /admin/normalisation/runs:
+    get:
+      tags: [evaluation, admin]
+      summary: List normalisation runs
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Runs }
+  /admin/normalisation/runs/{runId}:
+    get:
+      tags: [evaluation, admin]
+      summary: Read a normalisation run
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Run }
+  /admin/normalisation/runs/{runId}/execute:
+    post:
+      tags: [evaluation, admin]
+      summary: Re-execute a queued or failed run
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Run result }
+
+  /admin/results/publish:
+    post:
+      tags: [results, admin]
+      summary: Publish a completed normalisation
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [normalisationId]
+              properties:
+                normalisationId: { type: string, format: uuid }
+                reason: { type: string }
+                publishAt:
+                  type: string
+                  format: date-time
+                  description: |
+                    Announced minute. When it is in the future the revision is
+                    staged and promoted atomically at that time; lookups return
+                    404 until then.
+      responses:
+        '201':
+          description: Publication created or staged
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Publication' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/results:
+    get:
+      tags: [results, admin]
+      summary: List publications
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Publications }
+  /admin/results/{publicationId}:
+    get:
+      tags: [results, admin]
+      summary: Read a publication
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/PublicationId'
+      responses:
+        '200': { description: Publication }
+  /admin/results/{publicationId}/correct:
+    post:
+      tags: [results, admin]
+      summary: Publish a correction as revision N+1
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/PublicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        '201':
+          description: Corrected revision
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Publication' }
+  /admin/results/{publicationId}/rebuild-merit:
+    post:
+      tags: [results, admin]
+      summary: Rebuild merit from published records and compare hashes
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/PublicationId'
+      responses:
+        '200':
+          description: Comparison
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  publicationId: { type: string }
+                  revision: { type: integer }
+                  records: { type: integer }
+                  matches: { type: boolean }
+                  rebuiltHash: { type: string }
+                  storedHash: { type: string, nullable: true }
+                  hashMatches: { type: boolean }
+                  mismatches: { type: array, items: { type: object } }
+  /admin/review-sheets:
+    get:
+      tags: [evaluation, admin]
+      summary: Quarantined sheets awaiting manual review
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
+      responses:
+        '200':
+          description: Review queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sheets:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReviewSheet' }
+                  total: { type: integer }
+  /admin/review-sheets/{sheetId}/resolve:
+    post:
+      tags: [evaluation, admin]
+      summary: Resolve a quarantined sheet
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: sheetId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                applicationId: { type: string, format: uuid }
+                answers:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      questionNumber: { type: integer }
+                      selectedOptions:
+                        type: array
+                        items: { type: string }
+      responses:
+        '200':
+          description: Sheet scored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sheetId: { type: string }
+                  status: { type: string }
+                  rawCenti: { type: integer, nullable: true }
+
+  /results/lookup:
+    get:
+      tags: [results]
+      summary: Public result lookup
+      description: |
+        Returns the published result for an application number and date of birth.
+        An unknown application and a wrong date of birth return the same 404 so
+        the endpoint cannot be used to enumerate candidates.
+      security: []
+      parameters:
+        - name: applicationNumber
+          in: query
+          required: true
+          schema: { type: string }
+        - name: dob
+          in: query
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicResult' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /results/latest:
+    get:
+      tags: [results]
+      summary: Latest published revision metadata
+      security: []
+      responses:
+        '200': { description: Latest publication }
+  /results/me:
+    get:
+      tags: [results]
+      summary: Candidate's own result
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicResult' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/notifications:
+    get:
+      tags: [notifications, admin]
+      summary: List notification intents
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string }
+        - name: channel
+          in: query
+          schema: { type: string }
+      responses:
+        '200': { description: Notifications }
+  /admin/notifications/stats:
+    get:
+      tags: [notifications, admin]
+      summary: Delivery counts by status and channel
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Stats }
+  /admin/notifications/{notificationId}/retry:
+    post:
+      tags: [notifications, admin]
+      summary: Retry a failed notification
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Requeued }
+  /admin/fanouts:
+    get:
+      tags: [notifications, admin]
+      summary: Result fan-out progress
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Fan-outs }
+  /admin/departments/deliveries:
+    get:
+      tags: [notifications, admin]
+      summary: Department deliveries
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Deliveries }
+  /admin/departments/deliveries/{deliveryId}/retry:
+    post:
+      tags: [notifications, admin]
+      summary: Retry a department delivery
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: deliveryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Requeued }
+
+  /internal/events:
+    post:
+      tags: [internal]
+      summary: Replay a raw event through the notification consumer
+      description: |
+        Runs the same handler as the RabbitMQ consumer. The envelope `version`
+        selects the payload schema, so a v1 and a v2 producer can be exercised
+        side by side. Used by the scenario runner and for debugging.
+      security: [{ internalToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventEnvelope' }
+      responses:
+        '202': { description: Event accepted and processed }
+        '400': { description: Envelope or payload does not match its version }
+
+  /internal/results/promote:
+    post:
+      tags: [internal]
+      summary: Promote scheduled publications whose announced minute has arrived
+      security: [{ internalToken: [] }]
+      responses:
+        '200':
+          description: Number promoted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  promoted: { type: integer }
+
+  /internal/answer-keys:
+    post:
+      tags: [internal]
+      summary: Create a key version (with optional crash injection)
+      security: [{ internalToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shiftId, questions]
+              properties:
+                shiftId: { type: string }
+                reason: { type: string }
+                questions:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [questionNumber, correctOptions]
+                    properties:
+                      questionNumber: { type: integer }
+                      correctOptions:
+                        type: array
+                        items: { type: string }
+                      dropped: { type: boolean }
+                abortAfter:
+                  type: integer
+                  description: Test-only rollback after this many re-scored sheets
+      responses:
+        '201': { description: Key version created }
+        '500': { description: Simulated crash; the transaction rolled back }
+
+  /internal/refunds/reconcile-pending:
+    post:
+      tags: [internal]
+      summary: Retry refunds whose gateway call failed
+      description: |
+        Called by the payment worker. The gateway deduplicates by
+        `(gatewayReference, amountPaise)` and a refund row is unique per
+        objection, so a retry cannot refund twice.
+      security: [{ internalToken: [] }]
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 25 }
+      responses:
+        '200':
+          description: Reconciliation summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanned: { type: integer }
+                  completed: { type: integer }
+                  failed: { type: integer }
+                  skipped: { type: integer }
+
+  /internal/notifications/test:
+    post:
+      tags: [internal]
+      summary: Create a test notification
+      security: [{ internalToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient, body]
+              properties:
+                channel: { type: string, enum: [SMS, WHATSAPP], default: SMS }
+                recipient: { type: string }
+                body: { type: string }
+                dedupeKey: { type: string }
+      responses:
+        '201': { description: Created }
+  /internal/notifications/drain:
+    post:
+      tags: [internal]
+      summary: Drain pending notifications
+      security: [{ internalToken: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                limit: { type: integer, default: 200, maximum: 1000 }
+      responses:
+        '200': { description: Drain result }
+  /internal/notifications/fanout:
+    post:
+      tags: [internal]
+      summary: Resume a result fan-out
+      security: [{ internalToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fanoutId]
+              properties:
+                fanoutId: { type: string, format: uuid }
+      responses:
+        '200': { description: Fan-out result }
+  /internal/departments/drain:
+    post:
+      tags: [internal]
+      summary: Drain department deliveries
+      security: [{ internalToken: [] }]
+      responses:
+        '200': { description: Drain result }
+
+  /admin/recruitments:
+    get:
+      tags: [admin]
+      summary: List all recruitment notifications, including drafts
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/RecruitmentNotification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [admin]
+      summary: Create a draft recruitment notification
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecruitmentInput' }
+      responses:
+        '201':
+          description: Draft created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recruitment: { $ref: '#/components/schemas/RecruitmentNotification' }
+        '400': { description: Invalid input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/recruitments/{recruitmentId}:
+    put:
+      tags: [admin]
+      summary: Update a recruitment notification
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: recruitmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecruitmentInput' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recruitment: { $ref: '#/components/schemas/RecruitmentNotification' }
+        '400': { description: Invalid input }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /admin/recruitments/{recruitmentId}/publish:
+    post:
+      tags: [admin]
+      summary: Publish a recruitment notification
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: recruitmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Published
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recruitment: { $ref: '#/components/schemas/RecruitmentNotification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/refunds/reconcile:
+    post:
+      tags: [admin]
+      summary: Retry pending objection refunds
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 25 }
+      responses:
+        '200':
+          description: Reconciliation summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanned: { type: integer }
+                  completed: { type: integer }
+                  failed: { type: integer }
+                  skipped: { type: integer }
+
+  /admin/overview:
+    get:
+      tags: [admin]
+      summary: Service overview counts
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Counts }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    internalToken:
+      type: apiKey
+      in: header
+      name: x-internal-token
+
+  parameters:
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PublicationId:
+      name: publicationId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Authenticated but not allowed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Invalid state transition
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, nullable: true }
+    AuthResponse:
+      type: object
+      properties:
+        token: { type: string }
+        user:
+          type: object
+          properties:
+            id: { type: string }
+            email: { type: string }
+            role: { type: string, enum: [CANDIDATE, ADMIN, SUPER_ADMIN, SCANNER, DEPARTMENT] }
+        candidate: { type: object, nullable: true }
+    RecruitmentNotification:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        notificationNumber: { type: string }
+        department: { type: string }
+        totalVacancies: { type: integer }
+        applicationStartAt: { type: string, format: date-time }
+        applicationEndAt: { type: string, format: date-time }
+        examDate: { type: string, format: date-time }
+        description: { type: string, nullable: true }
+        postId: { type: string, nullable: true }
+        feePaise: { type: integer }
+        waiverCategories: { type: array, items: { type: string } }
+        waiverForPwd: { type: boolean }
+        acceptingApplications: { type: boolean }
+        status: { type: string, enum: [DRAFT, PUBLISHED] }
+        publishedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        applicationStatus: { type: string, enum: [DRAFT, UPCOMING, OPEN, CLOSED] }
+        isAcceptingApplications: { type: boolean }
+        closingSoon: { type: boolean }
+        daysUntilClose: { type: integer, nullable: true }
+    RecruitmentInput:
+      type: object
+      required: [title, notificationNumber, department, totalVacancies, applicationStartAt, applicationEndAt, examDate]
+      properties:
+        title: { type: string, minLength: 3, maxLength: 160 }
+        notificationNumber: { type: string, minLength: 2, maxLength: 60 }
+        department: { type: string, minLength: 2, maxLength: 120 }
+        totalVacancies: { type: integer, minimum: 0 }
+        applicationStartAt: { type: string, format: date-time }
+        applicationEndAt: { type: string, format: date-time }
+        examDate: { type: string, format: date-time }
+        description: { type: string, maxLength: 4000, nullable: true }
+        postId: { type: string, maxLength: 60, nullable: true }
+        acceptingApplications: { type: boolean, default: true }
+    Application:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        applicationNumber: { type: string }
+        candidateId: { type: string, format: uuid }
+        recruitmentId: { type: string, format: uuid, nullable: true }
+        postId: { type: string }
+        fatherName: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        district: { type: string, nullable: true }
+        educationalQualification: { type: string, nullable: true }
+        groundFloorRequired: { type: boolean }
+        photoKey: { type: string, nullable: true }
+        status:
+          type: string
+          enum: [DRAFT, FEE_PENDING, FEE_PAID, FEE_WAIVED, RESULT_PUBLISHED]
+        waiverApproved: { type: boolean }
+        feePaise: { type: integer }
+        districtPreferences:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        submittedAt: { type: string, format: date-time, nullable: true }
+    ApplicationInput:
+      type: object
+      required: [mobile, fatherName, address, district, dob, gender, category, educationalQualification, districtPreferences]
+      properties:
+        mobile: { type: string, pattern: '^[0-9]{10,15}$' }
+        fatherName: { type: string }
+        address: { type: string }
+        district: { type: string }
+        dob: { type: string, format: date }
+        gender: { type: string }
+        category: { type: string, enum: [GENERAL, OBC, SC, ST, EWS, PWD, ESM] }
+        isPwd: { type: boolean }
+        pwdType: { type: string }
+        scribeRequired: { type: boolean }
+        educationalQualification: { type: string }
+        groundFloorRequired: { type: boolean }
+        districtPreferences:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items: { type: string, format: uuid }
+        photoKey: { type: string }
+    FeeQuote:
+      type: object
+      properties:
+        examFeePaise: { type: integer }
+        waiverAmountPaise: { type: integer }
+        payablePaise: { type: integer }
+        waived: { type: boolean }
+        reason: { type: string }
+    ApplicationContext:
+      type: object
+      properties:
+        recruitment: { $ref: '#/components/schemas/RecruitmentNotification' }
+        window: { type: object }
+        candidate: { type: object }
+        application: { type: object, nullable: true }
+        fee: { $ref: '#/components/schemas/FeeQuote' }
+    Payment:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        purpose: { type: string, enum: [EXAM_FEE, OBJECTION_FEE] }
+        amountPaise: { type: integer }
+        status:
+          type: string
+          enum: [INITIATED, PENDING, SUCCEEDED, FAILED, REFUNDED, WAIVED]
+        gatewayReference: { type: string, nullable: true }
+        idempotencyKey: { type: string }
+    Objection:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        applicationId: { type: string, format: uuid }
+        questionId: { type: string }
+        shiftId: { type: string }
+        reason: { type: string }
+        status: { type: string, enum: [SUBMITTED, UPHELD, REJECTED, REFUNDED] }
+        feePayment: { $ref: '#/components/schemas/Payment' }
+        refund: { type: object, nullable: true }
+    District:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+    Shift:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        examDay: { type: integer }
+        number: { type: integer }
+        startsAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+    AdmitCardStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [NOT_GENERATED, QUEUED, GENERATING, READY, FAILED, SUPERSEDED]
+        applicationId: { type: string, format: uuid }
+        cardId: { type: string, format: uuid }
+        version: { type: integer }
+        issuedAt: { type: string, format: date-time, nullable: true }
+        downloadPath: { type: string, nullable: true }
+    ScanBatchInput:
+      type: object
+      required: [hubId, shiftId, sheets]
+      properties:
+        hubId: { type: string }
+        shiftId: { type: string }
+        sheetsExpected: { type: integer }
+        sheets:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sheetCode]
+            properties:
+              sheetCode: { type: string }
+              applicationId: { type: string, format: uuid }
+              answers:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    questionNumber: { type: integer }
+                    selectedOptions:
+                      type: array
+                      items: { type: string }
+              imageKey: { type: string }
+              unreadable: { type: boolean, default: false }
+    ScanBatchResult:
+      type: object
+      properties:
+        batchId: { type: string, format: uuid }
+        received: { type: integer }
+        scored: { type: integer }
+        rejected: { type: integer }
+        duplicates: { type: integer }
+        status: { type: string, enum: [COMPLETED, PROCESSING] }
+    NormalisationRun:
+      type: object
+      properties:
+        runId: { type: string, format: uuid }
+        status: { type: string, enum: [QUEUED, RUNNING, COMPLETED, FAILED] }
+        versionHash: { type: string }
+        candidateCount: { type: integer }
+        skippedCount: { type: integer }
+        shifts: { type: integer }
+    Publication:
+      type: object
+      properties:
+        publicationId: { type: string, format: uuid }
+        revision: { type: integer }
+        resultCount: { type: integer }
+        meritListId: { type: string, format: uuid }
+        contentHash: { type: string }
+        status: { type: string, enum: [PUBLISHED, SCHEDULED] }
+        scheduledAt: { type: string, format: date-time, nullable: true }
+    PublicResult:
+      type: object
+      properties:
+        applicationNumber: { type: string }
+        fullName: { type: string }
+        rank: { type: integer }
+        rawMarks: { type: number }
+        normalisedMarks: { type: number }
+        wrongCount: { type: integer }
+        revision: { type: integer }
+        publishedAt: { type: string, format: date-time, nullable: true }
+        status: { type: string }
+    ReviewSheet:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sheetCode: { type: string }
+        applicationId: { type: string, format: uuid, nullable: true }
+        shiftId: { type: string }
+        imageKey: { type: string, nullable: true }
+        rejectionReason: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    EventEnvelope:
+      type: object
+      required: [id, type, version, occurredAt, producer, correlationId, aggregateType, aggregateId, payload]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string }
+        version: { type: integer, minimum: 1 }
+        occurredAt: { type: string, format: date-time }
+        producer: { type: string }
+        correlationId: { type: string }
+        aggregateType: { type: string }
+        aggregateId: { type: string }
+        payload: { type: object }

@@ -1,0 +1,131 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("NOTIFICATION_DATABASE_URL")
+}
+
+enum NotificationChannel {
+  SMS
+  WHATSAPP
+}
+
+enum NotificationStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  SUPPRESSED
+}
+
+enum DepartmentStatus {
+  PENDING
+  SENDING
+  DELIVERED
+  FAILED
+}
+
+enum FanoutStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+/// Contact projection so notifications never call back to application-service
+/// on the hot path.
+model Contact {
+  applicationId     String   @id
+  applicationNumber String   @unique
+  fullName          String
+  mobile            String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model Notification {
+  id              String              @id @default(uuid())
+  channel         NotificationChannel
+  fallbackChannel NotificationChannel?
+  recipient       String
+  template        String
+  body            String
+  status          NotificationStatus  @default(PENDING)
+  dedupeKey       String              @unique
+  applicationId   String?
+  eventId         String?
+  attempts        Int                 @default(0)
+  nextAttemptAt   DateTime?
+  claimedAt       DateTime?
+  lastError       String?
+  providerRef     String?
+  metadata        Json?
+  createdAt       DateTime            @default(now())
+  sentAt          DateTime?
+
+  @@index([status, nextAttemptAt, createdAt])
+  @@index([channel, status])
+  @@index([applicationId])
+}
+
+model DepartmentDelivery {
+  id             String           @id @default(uuid())
+  departmentId   String
+  kind           String
+  resultRevision Int
+  payloadRef     String
+  dedupeKey      String           @unique
+  status         DepartmentStatus @default(PENDING)
+  attempts       Int              @default(0)
+  nextAttemptAt  DateTime?
+  lastError      String?
+  deliveredAt    DateTime?
+  createdAt      DateTime         @default(now())
+
+  @@index([status, nextAttemptAt, createdAt])
+}
+
+/// Resumable result-notification fan-out. A cursor makes the job restartable
+/// and idempotent; notification rows also carry a unique dedupe key.
+model ResultFanout {
+  id            String       @id @default(uuid())
+  key           String       @unique
+  publicationId String
+  revision      Int
+  kind          String
+  status        FanoutStatus @default(QUEUED)
+  cursor        String?
+  total         Int          @default(0)
+  created       Int          @default(0)
+  attempts      Int          @default(0)
+  lastError     String?
+  createdAt     DateTime     @default(now())
+  finishedAt    DateTime?
+}
+
+model OutboxEvent {
+  id            String    @id
+  eventType     String
+  version       Int       @default(1)
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  correlationId String
+  producer      String
+  occurredAt    DateTime  @default(now())
+  publishedAt   DateTime?
+
+  @@index([publishedAt, occurredAt])
+}
+
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+}

@@ -1,0 +1,16 @@
+{
+  "name": "@parikshahub/admit-card-worker",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Resumable bulk and single admit-card generation",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@parikshahub/event-contracts": "0.2.0",
+    "@parikshahub/worker-kit": "0.2.0"
+  }
+}

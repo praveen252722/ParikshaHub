@@ -1,0 +1,16 @@
+{
+  "name": "@parikshahub/domain",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure business logic: fee policy, allocation, scoring, normalisation, merit, QR",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@parikshahub/shared-types": "0.2.0"
+  }
+}

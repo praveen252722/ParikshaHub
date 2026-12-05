@@ -1,0 +1,16 @@
+{
+  "name": "@parikshahub/config",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Environment validation and typed configuration loading",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^3.24.1"
+  }
+}

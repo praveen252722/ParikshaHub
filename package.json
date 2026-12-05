@@ -1,0 +1,67 @@
+{
+  "name": "parikshahub",
+  "version": "0.2.0",
+  "private": true,
+  "description": "ParikshaHub - examination and recruitment management platform",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "@prisma/engines": true,
+    "@prisma/client": true,
+    "prisma": true,
+    "msgpackr-extract": true
+  },
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "workers/*",
+    "packages/*",
+    "simulators/*",
+    "tests/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose up -d --build",
+    "infra:down": "docker compose down",
+    "infra:reset": "docker compose down -v",
+    "infra:ps": "docker compose ps",
+    "infra:logs": "docker compose logs -f --tail=100",
+    "infra:check": "tsx scripts/infra-check.ts",
+    "compose:validate": "tsx scripts/validate-compose.ts",
+    "docs:validate": "tsx scripts/validate-openapi.ts",
+    "prisma:generate": "npm run prisma:generate --workspaces --if-present",
+    "db:migrate": "npm run db:migrate --workspaces --if-present",
+    "seed": "tsx scripts/seed.ts",
+    "seed:admin-demo": "tsx scripts/seed-admin-demo.ts",
+    "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:unit": "vitest run tests/unit tests/invariants",
+    "scenarios": "tsx tests/scenarios/runner.ts",
+    "scenario": "tsx tests/scenarios/runner.ts --scenario",
+    "load:results": "k6 run tests/load/result-lookups.js",
+    "dev:web": "npm run dev --workspace @parikshahub/web",
+    "dev:application": "npm run dev --workspace @parikshahub/application-service",
+    "dev:examination": "npm run dev --workspace @parikshahub/examination-service",
+    "dev:evaluation": "npm run dev --workspace @parikshahub/evaluation-service",
+    "dev:notification": "npm run dev --workspace @parikshahub/notification-service"
+  },
+  "devDependencies": {
+    "@types/amqplib": "^0.10.6",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.7",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.10",
+    "@types/supertest": "^6.0.2",
+    "fast-check": "^3.23.2",
+    "prisma": "^6.2.1",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "yaml": "^2.6.1"
+  }
+}

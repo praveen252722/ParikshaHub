@@ -1,0 +1,237 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("EVALUATION_DATABASE_URL")
+}
+
+enum KeyStatus {
+  ACTIVE
+  SUPERSEDED
+}
+
+enum BatchStatus {
+  RECEIVED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum SheetStatus {
+  RECEIVED
+  IDENTIFIED
+  SCORED
+  REJECTED
+  DUPLICATE
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum PublicationStatus {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+}
+
+/// Projection of the application stream. Evaluation needs the candidate's date
+/// of birth (merit tie-break) and application number (public result lookup).
+model CandidateRef {
+  applicationId     String   @id
+  applicationNumber String   @unique
+  fullName          String
+  dob               DateTime
+  mobile            String
+  category          String
+  isPwd             Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model AnswerKeyVersion {
+  id            String       @id @default(uuid())
+  shiftId       String
+  version       Int
+  status        KeyStatus    @default(ACTIVE)
+  questions     Json
+  questionsCount Int
+  contentHash   String
+  createdBy     String?
+  createdAt     DateTime     @default(now())
+  supersededAt  DateTime?
+  sheets        AnswerSheet[]
+
+  @@unique([shiftId, version])
+  @@index([shiftId, status])
+}
+
+model ScanBatch {
+  id             String      @id @default(uuid())
+  hubId          String
+  shiftId        String
+  status         BatchStatus @default(RECEIVED)
+  sheetsReceived Int         @default(0)
+  sheetsExpected Int         @default(0)
+  sheetsScored   Int         @default(0)
+  sheetsRejected Int         @default(0)
+  receivedAt     DateTime    @default(now())
+  completedAt    DateTime?
+  error          String?
+  sheets         AnswerSheet[]
+
+  @@index([hubId, receivedAt])
+  @@index([status])
+}
+
+model AnswerSheet {
+  id              String           @id @default(uuid())
+  batchId         String
+  batch           ScanBatch        @relation(fields: [batchId], references: [id])
+  sheetCode       String           @unique
+  applicationId   String?
+  shiftId         String
+  status          SheetStatus      @default(RECEIVED)
+  answers         Json
+  rawCenti        Int?
+  correctCount    Int?
+  wrongCount      Int?
+  blankCount      Int?
+  droppedCount    Int?
+  keyVersionId    String?
+  keyVersion      AnswerKeyVersion? @relation(fields: [keyVersionId], references: [id])
+  imageKey        String?
+  rejectionReason String?
+  scoredAt        DateTime?
+  createdAt       DateTime         @default(now())
+
+  @@index([applicationId])
+  @@index([shiftId, status])
+  @@index([batchId])
+}
+
+model Attendance {
+  id            String           @id @default(uuid())
+  applicationId String
+  shiftId       String
+  status        AttendanceStatus
+  source        String
+  recordedAt    DateTime         @default(now())
+
+  @@unique([applicationId, shiftId])
+  @@index([shiftId, status])
+}
+
+model NormalisationRun {
+  id               String              @id @default(uuid())
+  status           RunStatus           @default(QUEUED)
+  versionHash      String?
+  candidateCount   Int                 @default(0)
+  skippedCount     Int                 @default(0)
+  overallMeanMarks Float?
+  overallSdMarks   Float?
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  error            String?
+  createdAt        DateTime            @default(now())
+  entries          NormalisationEntry[]
+  publications     ResultPublication[]
+
+  @@index([status, createdAt])
+}
+
+model NormalisationEntry {
+  id              String           @id @default(uuid())
+  runId           String
+  run             NormalisationRun @relation(fields: [runId], references: [id])
+  applicationId   String
+  shiftId         String
+  rawCenti        Int
+  normalisedCenti Int
+  wrongCount      Int
+  dob             DateTime
+
+  @@unique([runId, applicationId])
+  @@index([runId, normalisedCenti])
+}
+
+/// The persisted merit order lives in `ResultRecord`; this row is the immutable
+/// metadata of the ranked list (hash, count, provenance) used for audit.
+model MeritList {
+  id             String   @id @default(uuid())
+  runId          String
+  contentHash    String
+  candidateCount Int
+  createdAt      DateTime @default(now())
+}
+
+model ResultPublication {
+  id              String            @id @default(uuid())
+  revision        Int               @unique
+  status          PublicationStatus @default(DRAFT)
+  normalisationId String
+  normalisation   NormalisationRun  @relation(fields: [normalisationId], references: [id])
+  meritListId     String
+  resultCount     Int               @default(0)
+  reason          String?
+  publishedAt     DateTime?
+  /// When set in the future the publication is staged as DRAFT and promoted
+  /// atomically at this minute, so no result is visible before it.
+  scheduledAt     DateTime?
+  createdAt       DateTime          @default(now())
+  records         ResultRecord[]
+
+  @@index([status, revision])
+  @@index([status, scheduledAt])
+}
+
+model ResultRecord {
+  id              String            @id @default(uuid())
+  publicationId   String
+  publication     ResultPublication @relation(fields: [publicationId], references: [id])
+  applicationId   String
+  rank            Int
+  rawCenti        Int
+  normalisedCenti Int
+  wrongCount      Int
+  status          String            @default("QUALIFIED")
+
+  @@unique([publicationId, applicationId])
+  @@index([publicationId, rank])
+  @@index([applicationId])
+}
+
+model OutboxEvent {
+  id            String    @id
+  eventType     String
+  version       Int       @default(1)
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  correlationId String
+  producer      String
+  occurredAt    DateTime  @default(now())
+  publishedAt   DateTime?
+
+  @@index([publishedAt, occurredAt])
+}
+
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+}

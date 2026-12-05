@@ -1,0 +1,17 @@
+{
+  "name": "@parikshahub/logger",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Structured JSON logger with correlation IDs and secret redaction",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@parikshahub/config": "0.2.0",
+    "pino": "^9.5.0"
+  }
+}

@@ -1,0 +1,226 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("EXAMINATION_DATABASE_URL")
+}
+
+enum AllocationStatus {
+  ACTIVE
+  SUPERSEDED
+}
+
+enum AdmitCardStatus {
+  QUEUED
+  GENERATING
+  READY
+  FAILED
+  SUPERSEDED
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model District {
+  id      String   @id @default(uuid())
+  code    String   @unique
+  name    String
+  centres Centre[]
+}
+
+model Centre {
+  id              String   @id @default(uuid())
+  districtId      String
+  district        District @relation(fields: [districtId], references: [id])
+  code            String   @unique
+  name            String
+  address         String?
+  capacity        Int
+  groundFloorSeats Int
+  scribeSeats     Int
+  active          Boolean  @default(true)
+  capacities      CentreShiftCapacity[]
+  allocations     Allocation[]
+  closures        CentreClosure[]
+  createdAt       DateTime @default(now())
+
+  @@index([districtId])
+}
+
+model Shift {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  examDay   Int
+  number    Int
+  startsAt  DateTime
+  endsAt    DateTime
+  capacities CentreShiftCapacity[]
+  allocations Allocation[]
+
+  @@unique([examDay, number])
+}
+
+model CentreShiftCapacity {
+  id              String @id @default(uuid())
+  centreId        String
+  shiftId         String
+  centre          Centre @relation(fields: [centreId], references: [id])
+  shift           Shift  @relation(fields: [shiftId], references: [id])
+  capacity        Int
+  groundFloorSeats Int
+  scribeSeats     Int
+  allocated       Int    @default(0)
+  allocatedGroundFloor Int @default(0)
+  allocatedScribe Int    @default(0)
+
+  @@unique([centreId, shiftId])
+  @@index([shiftId])
+}
+
+model CandidateSnapshot {
+  applicationId       String   @id
+  candidateId         String
+  applicationNumber   String   @unique
+  fullName            String
+  fatherName          String?
+  address             String?
+  residentialDistrict String?
+  educationalQualification String?
+  dob                 DateTime
+  mobile              String
+  photoKey            String?
+  category            String
+  isPwd               Boolean
+  groundFloorRequired Boolean  @default(false)
+  scribeRequired      Boolean
+  recruitmentId       String?
+  recruitmentTitle    String?
+  notificationNumber  String?
+  department          String?
+  districtPreference1 String
+  districtPreference2 String
+  districtPreference3 String
+  applicationTime     DateTime
+  shiftId             String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([applicationTime])
+  @@index([shiftId])
+}
+
+model Allocation {
+  id               String           @id @default(uuid())
+  applicationId    String           @unique
+  centreId         String
+  shiftId          String
+  runId            String
+  seatNumber       Int
+  preferenceIndex  Int
+  needsGroundFloor Boolean          @default(false)
+  needsScribe      Boolean          @default(false)
+  selectedByCandidate Boolean      @default(false)
+  status           AllocationStatus @default(ACTIVE)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  centre           Centre           @relation(fields: [centreId], references: [id])
+  shift            Shift            @relation(fields: [shiftId], references: [id])
+  admitCards       AdmitCard[]
+
+  @@index([centreId, shiftId])
+  @@index([runId])
+}
+
+model AllocationHistory {
+  id            String   @id @default(uuid())
+  applicationId String
+  centreId      String
+  shiftId       String
+  runId         String
+  seatNumber    Int
+  reason        String
+  createdAt     DateTime @default(now())
+
+  @@index([applicationId])
+}
+
+model AllocationRun {
+  id          String    @id
+  planHash    String?
+  assignments Int       @default(0)
+  unallocated Int       @default(0)
+  status      RunStatus @default(QUEUED)
+  error       String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+}
+
+model AdmitCard {
+  id            String          @id @default(uuid())
+  applicationId String
+  version       Int
+  allocationId  String
+  status        AdmitCardStatus @default(QUEUED)
+  objectKey     String?
+  qrToken       String          @unique
+  checksum      String?
+  issuedAt      DateTime?
+  supersededAt  DateTime?
+  createdAt     DateTime        @default(now())
+  allocation    Allocation      @relation(fields: [allocationId], references: [id])
+
+  @@unique([applicationId, version])
+  @@index([applicationId, status])
+}
+
+model AdmitCardRun {
+  id                 String    @id @default(uuid())
+  runId              String?
+  reason             String
+  status             RunStatus @default(QUEUED)
+  cursorApplicationId String?
+  total              Int       @default(0)
+  generated          Int       @default(0)
+  requestedAt        DateTime  @default(now())
+  finishedAt         DateTime?
+}
+
+model CentreClosure {
+  id        String   @id @default(uuid())
+  centreId  String
+  centre    Centre   @relation(fields: [centreId], references: [id])
+  reason    String
+  closedAt  DateTime @default(now())
+}
+
+model OutboxEvent {
+  id            String    @id
+  eventType     String
+  version       Int       @default(1)
+  aggregateType String
+  aggregateId   String
+  payload       Json
+  correlationId String
+  producer      String
+  occurredAt    DateTime  @default(now())
+  publishedAt   DateTime?
+
+  @@index([publishedAt, occurredAt])
+}
+
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  consumer    String
+  eventId     String
+  processedAt DateTime @default(now())
+
+  @@unique([consumer, eventId])
+}
